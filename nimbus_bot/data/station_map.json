@@ -1,0 +1,23 @@
+{
+  "ATLANTA": { "icao": "KATL", "lat": 33.6407, "lon": -84.4277 },
+  "AUSTIN": { "icao": "KAUS", "lat": 30.1945, "lon": -97.6699 },
+  "BALTIMORE": { "icao": "KBWI", "lat": 39.1774, "lon": -76.6684 },
+  "BOSTON": { "icao": "KBOS", "lat": 42.3656, "lon": -71.0096 },
+  "CHARLOTTE": { "icao": "KCLT", "lat": 35.2144, "lon": -80.9473 },
+  "CHICAGO": { "icao": "KORD", "lat": 41.9742, "lon": -87.9073 },
+  "DALLAS": { "icao": "KDFW", "lat": 32.8968, "lon": -97.038 },
+  "DENVER": { "icao": "KDEN", "lat": 39.8561, "lon": -104.6737 },
+  "DETROIT": { "icao": "KDTW", "lat": 42.2124, "lon": -83.3534 },
+  "HOUSTON": { "icao": "KHOU", "lat": 29.6459, "lon": -95.2767 },
+  "LAS_VEGAS": { "icao": "KLAS", "lat": 36.08, "lon": -115.15225 },
+  "LOS_ANGELES": { "icao": "KLAX", "lat": 33.9425, "lon": -118.4081 },
+  "MIAMI": { "icao": "KMIA", "lat": 25.7959, "lon": -80.287 },
+  "MINNEAPOLIS": { "icao": "KMSP", "lat": 44.882, "lon": -93.2218 },
+  "NEW_YORK": { "icao": "KNYC", "lat": 40.7789, "lon": -73.9692 },
+  "NYC": { "icao": "KNYC", "lat": 40.7789, "lon": -73.9692 },
+  "PHILADELPHIA": { "icao": "KPHL", "lat": 39.8719, "lon": -75.2411 },
+  "PHOENIX": { "icao": "KPHX", "lat": 33.4342, "lon": -112.0116 },
+  "SAN_FRANCISCO": { "icao": "KSFO", "lat": 37.6213, "lon": -122.379 },
+  "SEATTLE": { "icao": "KSEA", "lat": 47.4502, "lon": -122.3088 },
+  "WASHINGTON_DC": { "icao": "KDCA", "lat": 38.8512, "lon": -77.0402 }
+}
