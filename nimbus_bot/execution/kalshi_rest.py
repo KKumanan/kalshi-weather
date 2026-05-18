@@ -7,7 +7,6 @@ from typing import Any, Iterator
 
 from kalshi_python_sync import Configuration, KalshiClient
 from kalshi_python_sync.exceptions import ApiException
-from kalshi_python_sync.models.create_order_response import CreateOrderResponse
 from kalshi_python_sync.models.get_balance_response import GetBalanceResponse
 from kalshi_python_sync.models.get_market_orderbook_response import GetMarketOrderbookResponse
 from kalshi_python_sync.models.market import Market
@@ -15,10 +14,27 @@ from kalshi_python_sync.models.orderbook import Orderbook
 
 from nimbus_bot.core.config import NimbusSettings
 from nimbus_bot.core.exceptions import KalshiRestError
+from nimbus_bot.execution.kalshi_raw import KalshiRawClient
 
 logger = logging.getLogger(__name__)
 
 _PRICE_4DP = re.compile(r"^\d\.\d{4}$")
+
+
+@dataclass(frozen=True, slots=True)
+class PlacedOrder:
+    """Order fields parsed from Kalshi JSON (avoids SDK null int validation)."""
+
+    order_id: str
+    market_ticker: str
+    side: str
+    action: str
+    status: str
+    yes_price_dollars: str | None
+    initial_count: int
+    remaining_count: int
+    fill_count: int
+    raw: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,46 +124,127 @@ def top_of_book_from_orderbook(book: Orderbook) -> TopOfBook:
     return TopOfBook(yes_bid=yes_bid, yes_ask=yes_ask)
 
 
+def placed_order_from_raw(order: dict[str, Any]) -> PlacedOrder:
+    order_id = order.get("order_id")
+    if not order_id:
+        raise KalshiRestError("Kalshi order response missing order_id")
+    ticker = order.get("ticker") or order.get("market_ticker") or ""
+    return PlacedOrder(
+        order_id=str(order_id),
+        market_ticker=str(ticker),
+        side=str(order.get("side") or ""),
+        action=str(order.get("action") or ""),
+        status=str(order.get("status") or "unknown"),
+        yes_price_dollars=order.get("yes_price_dollars"),
+        initial_count=_int_field(order.get("initial_count"), default=int(order.get("count") or 0)),
+        remaining_count=_int_field(order.get("remaining_count"), default=0),
+        fill_count=_int_field(order.get("fill_count"), default=0),
+        raw=dict(order),
+    )
+
+
+def create_limit_order_raw(
+    raw: KalshiRawClient,
+    *,
+    ticker: str,
+    side: str,
+    action: str,
+    yes_price_dollars: str,
+    count: int,
+    client_order_id: str | None = None,
+    post_only: bool = False,
+    reduce_only: bool = False,
+) -> PlacedOrder:
+    """POST /portfolio/orders and parse the response without the Kalshi SDK."""
+    if count < 1:
+        raise ValueError("count must be at least 1")
+    body: dict[str, Any] = {
+        "ticker": ticker,
+        "side": side,
+        "action": action,
+        "type": "limit",
+        "count": int(count),
+        "yes_price_dollars": yes_price_dollars,
+        "time_in_force": "good_till_canceled",
+        "post_only": post_only,
+        "reduce_only": reduce_only,
+    }
+    if client_order_id:
+        body["client_order_id"] = client_order_id
+    data = raw.post("/portfolio/orders", json_body=body)
+    order = data.get("order")
+    if not isinstance(order, dict):
+        raise KalshiRestError("create order: missing order object in response")
+    return placed_order_from_raw(order)
+
+
 def submit_limit_buy_yes(
-    client: KalshiClient,
+    raw: KalshiRawClient,
     *,
     ticker: str,
     yes_price_dollars: str,
     count: int,
     client_order_id: str | None = None,
     post_only: bool = False,
-) -> CreateOrderResponse:
+) -> PlacedOrder:
     """
     Submit a limit BUY on the YES side using string ``yes_price_dollars`` (SDD).
 
-    ``count`` is integer contracts (SDK model). ``yes_price_dollars`` must already
-    match Kalshi's 4-decimal string format; use :func:`format_yes_price_dollars`.
+    Uses raw REST so null legacy int fields in the API response do not break Pydantic.
     """
-    if count < 1:
-        raise ValueError("count must be at least 1")
-    kwargs: dict[str, Any] = {
-        "ticker": ticker,
-        "side": "yes",
-        "action": "buy",
-        "type": "limit",
-        "count": int(count),
-        "yes_price_dollars": yes_price_dollars,
-        "time_in_force": "good_till_canceled",
-        "post_only": post_only,
-    }
-    if client_order_id:
-        kwargs["client_order_id"] = client_order_id
-    try:
-        return client.create_order(**kwargs)
-    except ApiException as exc:
-        raise wrap_kalshi_api_exception(exc) from exc
+    return create_limit_order_raw(
+        raw,
+        ticker=ticker,
+        side="yes",
+        action="buy",
+        yes_price_dollars=yes_price_dollars,
+        count=count,
+        client_order_id=client_order_id,
+        post_only=post_only,
+    )
 
 
-def cancel_order(client: KalshiClient, *, order_id: str) -> None:
+def submit_limit_sell_yes(
+    raw: KalshiRawClient,
+    *,
+    ticker: str,
+    yes_price_dollars: str,
+    count: int,
+    client_order_id: str | None = None,
+    reduce_only: bool = True,
+) -> PlacedOrder:
+    """Submit a limit SELL on YES (exit long YES)."""
+    return create_limit_order_raw(
+        raw,
+        ticker=ticker,
+        side="yes",
+        action="sell",
+        yes_price_dollars=yes_price_dollars,
+        count=count,
+        client_order_id=client_order_id,
+        reduce_only=reduce_only,
+    )
+
+
+def get_order_raw(raw: KalshiRawClient, *, order_id: str) -> PlacedOrder:
+    data = raw.get(f"/portfolio/orders/{order_id}")
+    order = data.get("order")
+    if not isinstance(order, dict):
+        raise KalshiRestError(f"get order {order_id}: missing order object")
+    return placed_order_from_raw(order)
+
+
+def cancel_order(raw: KalshiRawClient, *, order_id: str) -> None:
+    raw.delete(f"/portfolio/orders/{order_id}")
+
+
+def _int_field(value: Any, *, default: int = 0) -> int:
+    if value is None:
+        return default
     try:
-        client.cancel_order(order_id=order_id)
-    except ApiException as exc:
-        raise wrap_kalshi_api_exception(exc) from exc
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _best_bid_dollars(levels: list[list[str]] | None) -> float | None:

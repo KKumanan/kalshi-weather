@@ -113,10 +113,15 @@ def setup_logging(
     ld.mkdir(parents=True, exist_ok=True)
     log_path = ld / f"{log_name}.log"
 
+    log_resolved = str(log_path.resolve())
     for h in root.handlers:
         if isinstance(h, RotatingFileHandler) and getattr(h, "baseFilename", None):
-            if str(h.baseFilename) == str(log_path.resolve()):
+            if str(h.baseFilename) == log_resolved:
                 return
+        if isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler):
+            # Avoid duplicate console lines when setup_logging runs more than once.
+            root.removeHandler(h)
+            break
 
     fh = RotatingFileHandler(
         log_path,

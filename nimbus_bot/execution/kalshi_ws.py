@@ -56,6 +56,9 @@ class KalshiTickerClient:
     def latest_top_of_book(self, market_ticker: str) -> TopOfBook | None:
         return self._latest.get(market_ticker)
 
+    def close(self) -> None:
+        self._latest.clear()
+
     async def run(
         self,
         on_message: Callable[[dict[str, Any]], Awaitable[None]] | None = None,

@@ -6,14 +6,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from kalshi_python_sync import KalshiClient
-from kalshi_python_sync.exceptions import ApiException
-from kalshi_python_sync.models.create_order_response import CreateOrderResponse
-from kalshi_python_sync.models.order import Order
-from kalshi_python_sync.models.order_status import OrderStatus
-
 from nimbus_bot.core.exceptions import KalshiRestError
 from nimbus_bot.execution import kalshi_rest
+from nimbus_bot.execution.kalshi_raw import KalshiRawClient
+from nimbus_bot.execution.kalshi_rest import PlacedOrder
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +47,12 @@ class OrderManager:
     ticker (enforced at higher layers using positions + this map).
     """
 
-    def __init__(self, client: KalshiClient) -> None:
-        self._client = client
+    def __init__(self, raw: KalshiRawClient) -> None:
+        self._raw = raw
         self._by_order_id: dict[str, ManagedOrder] = {}
 
-    def record_create_response(self, resp: CreateOrderResponse) -> ManagedOrder:
-        mo = managed_order_from_sdk(resp.order)
+    def record_placed(self, placed: PlacedOrder) -> ManagedOrder:
+        mo = managed_order_from_raw(placed.raw)
         self._by_order_id[mo.order_id] = mo
         logger.info(
             "Recorded new order %s %s %s status=%s",
@@ -72,20 +68,33 @@ class OrderManager:
 
     def refresh(self, order_id: str) -> ManagedOrder:
         """Pull the latest order snapshot from Kalshi and update the cache."""
-        try:
-            remote = self._client.get_order(order_id=order_id)
-        except ApiException as exc:
-            raise kalshi_rest.wrap_kalshi_api_exception(exc) from exc
-        mo = managed_order_from_sdk(remote)
+        placed = kalshi_rest.get_order_raw(self._raw, order_id=order_id)
+        mo = managed_order_from_raw(placed.raw)
         self._by_order_id[order_id] = mo
         return mo
 
     def cancel_remote(self, order_id: str) -> None:
-        kalshi_rest.cancel_order(self._client, order_id=order_id)
+        kalshi_rest.cancel_order(self._raw, order_id=order_id)
         try:
             self.refresh(order_id)
         except KalshiRestError:
             logger.warning("Could not refresh order %s after cancel", order_id)
+
+    def sync_resting_from_exchange(self) -> set[str]:
+        """
+        Refresh cache from open resting orders; return tickers with resting YES buys.
+        """
+        buy_tickers: set[str] = set()
+        for order in self._raw.get_resting_orders():
+            mo = managed_order_from_raw(order)
+            self._by_order_id[mo.order_id] = mo
+            if (
+                mo.status == ManagedOrderStatus.RESTING
+                and mo.side == "yes"
+                and mo.action == "buy"
+            ):
+                buy_tickers.add(mo.market_ticker)
+        return buy_tickers
 
     def resting_orders_for_ticker(self, market_ticker: str) -> list[ManagedOrder]:
         out: list[ManagedOrder] = []
@@ -100,28 +109,42 @@ def new_client_order_id(prefix: str = "nimbus") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:24]}"
 
 
-def managed_order_from_sdk(order: Order) -> ManagedOrder:
-    st = _map_status(order.status)
+def managed_order_from_raw(order: dict[str, Any]) -> ManagedOrder:
+    st = _map_status_raw(order.get("status"))
     return ManagedOrder(
-        order_id=str(order.order_id),
-        client_order_id=order.client_order_id,
-        market_ticker=str(order.ticker),
-        side=str(order.side),
-        action=str(order.action),
+        order_id=str(order.get("order_id") or ""),
+        client_order_id=order.get("client_order_id"),
+        market_ticker=str(order.get("ticker") or order.get("market_ticker") or ""),
+        side=str(order.get("side") or ""),
+        action=str(order.get("action") or ""),
         status=st,
-        yes_price_dollars=order.yes_price_dollars,
-        initial_count=int(order.initial_count),
-        remaining_count=int(order.remaining_count),
-        fill_count=int(order.fill_count),
-        raw=order.to_dict(),
+        yes_price_dollars=order.get("yes_price_dollars"),
+        initial_count=_int_or_zero(order.get("initial_count"), order.get("count")),
+        remaining_count=_int_or_zero(order.get("remaining_count")),
+        fill_count=_int_or_zero(order.get("fill_count")),
+        raw=dict(order),
     )
 
 
-def _map_status(status: OrderStatus) -> ManagedOrderStatus:
-    if status == OrderStatus.RESTING:
+def _int_or_zero(primary: Any, fallback: Any = None) -> int:
+    for value in (primary, fallback):
+        if value is None:
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def _map_status_raw(status: Any) -> ManagedOrderStatus:
+    if status is None:
+        return ManagedOrderStatus.UNKNOWN
+    s = str(status).lower()
+    if s == "resting":
         return ManagedOrderStatus.RESTING
-    if status == OrderStatus.CANCELED:
+    if s == "canceled":
         return ManagedOrderStatus.CANCELED
-    if status == OrderStatus.EXECUTED:
+    if s == "executed":
         return ManagedOrderStatus.EXECUTED
     return ManagedOrderStatus.UNKNOWN
